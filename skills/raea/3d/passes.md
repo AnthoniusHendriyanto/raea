@@ -103,10 +103,12 @@ const apply = Fn(() => vec4(frame(uv()).rgb.mul(passTexture("term", uv()).x), 1)
 <FramePass at="after-main" {...tslPass(apply, { name: "term_apply" })} />
 ```
 
-`out` is `{ name, scale, format }`: the camera's size times `scale` (1 by default, at most 4), in `"rgba16float"`
-(the default), `"rg16float"`, `"r16float"` or `"rgba8unorm"`. In WGSL, a pass reads a target among its `textures` as
-`{ pass: "term" }` and samples `tex_term` / `samp_term`. A pass reads only what an earlier pass wrote, slot by slot
-and then in the order written; raea refuses a read of a target nothing writes first.
+`out` is `{ name, scale, format }`: the camera's size times `scale` (1 by default, at most 4), or `{ name, height }` for
+a texture that many pixels tall at the camera's aspect (a bloom level, whose reach doesn't change with the frame's
+size), in `"rgba16float"` (the default), `"rg16float"`, `"r16float"`, `"rgba8unorm"` or `"rg11b10ufloat"` (HDR colour in
+half the bytes, no alpha). In WGSL, a pass reads a target among its `textures` as `{ pass: "term" }` and samples
+`tex_term` / `samp_term`. A pass reads only what an earlier pass wrote, slot by slot and then in the order written; raea
+refuses a read of a target nothing writes first.
 
 ## Your own ambient occlusion
 
@@ -129,6 +131,15 @@ const openness = Fn(() => vec4(float(1).sub(creaseTerm.x.mul(0.75)), 0, 0, 1))()
 
 On the A10 a crease term written this way costs 0.036 ms a frame. A crease term isn't ambient occlusion: it darkens
 edges and creases only. Measure your own against the path-traced reference with `raea light check`.
+
+## The preset's bloom
+
+The realistic preset's bloom is Bevy's natural bloom written as frame passes before the tone curve: `bloom_down_0`
+to `bloom_down_7` halve the frame into levels from 512 px tall down to 4 (`out: { height }`), `bloom_up_6` to
+`bloom_up_0` blur each level into the one above it, and `bloom` mixes the result into the frame. Its shaders are
+`engine-shaders/raea_sys_framepass/builtin/bloom_down_first.wgsl`, `bloom_down.wgsl` and `bloom_up.wgsl`: make them
+empty and render once to start from them, as with the ambient occlusion. A bloom of your own is the same chain in your
+own `<FramePass>` rows with `bloom` left out of `<Camera3d passes>`.
 
 ## A pass in WGSL
 
