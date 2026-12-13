@@ -20,10 +20,12 @@
 # hand-written-lines +6: tools/skills.sh's sources_exist, shared by the release's check and each PR's check-gen (B053).
 # Lowered by 81 (reduce-batch9): dom-tree's selector engine folded into @raea/ui's (sdk/ui/src/selectors.ts), and goal's copy of the box's transcript client deleted (it hears through `raea words`).
 # hand-written-lines -2 (sdk-prune-2): five small packages folded into their owners (four index.ts and three stale comments out; five legacy-name rows and a bundler assertion in).
+# Raised by 22 (pathtracer-reflect, B055): PathtracerSettings' reflect path pinned to the SDK's name, and a test that resolves
+# every type the SDK's ray-traced light components name.
 env-read	667
 swallowed-error	940
 sleep	156
 disabled-test	21
 type-escape	272
 dated-comment	578
-hand-written-lines	427696
+hand-written-lines	427718
