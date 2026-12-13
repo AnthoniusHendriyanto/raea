@@ -88,13 +88,7 @@ pub(crate) fn fetch(url: &str, cached: &Path) -> R<()> {
     }
     raea_io_home::offline(&format!("the sample library file {url}"))?;
     std::fs::create_dir_all(cached.parent().unwrap()).map_err(|e| e.to_string())?;
-    let part = cached.with_extension("part");
-    let o = std::process::Command::new("curl").args(["-fsSL", "--retry", "2", "-o"]).arg(&part).arg(url).output().map_err(|e| format!("curl: {e}"))?;
-    if !o.status.success() {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("{url}: {}", String::from_utf8_lossy(&o.stderr).trim()));
-    }
-    std::fs::rename(&part, cached).map_err(|e| e.to_string())
+    raea_io_net::http::get(url, Some(cached), 2).map(drop)
 }
 
 /// The path a file has under the nearest `media` folder above it, for staticFile(); else as given.

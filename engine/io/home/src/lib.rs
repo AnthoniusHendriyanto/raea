@@ -152,6 +152,27 @@ fn user_dir(apple: &str, xdg: &str, xdg_default: &str, windows: &str) -> Option<
     Some(base.join("raea"))
 }
 
+/// A file's SHA-256, or its SHA-512 when `bits` is 512, in lowercase hex, read in pieces.
+pub fn sha_file(file: &std::path::Path, bits: u32) -> Result<String, String> {
+    use sha2::Digest;
+    let at = |e: std::io::Error| format!("{}: {e}", file.display());
+    let (mut f, mut a, mut b) = (std::fs::File::open(file).map_err(at)?, sha2::Sha256::new(), sha2::Sha512::new());
+    if bits == 512 { std::io::copy(&mut f, &mut b) } else { std::io::copy(&mut f, &mut a) }.map_err(at)?;
+    let sum = if bits == 512 { b.finalize().to_vec() } else { a.finalize().to_vec() };
+    Ok(sum.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// Where raea keeps a tool it downloads, ~/.raea/tools/NAME: Blender, Godot, forma.
+pub fn tools_dir(name: &str) -> Result<std::path::PathBuf, String> {
+    Ok(user_home().ok_or("no home folder (HOME)")?.join(".raea/tools").join(name))
+}
+
+/// A program on the PATH (NAME.exe on Windows): its file.
+pub fn on_path(name: &str) -> Option<std::path::PathBuf> {
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join(&exe)).find(|p| p.is_file())
+}
+
 /// A path an environment variable names, else `under_home` in the user's home folder: RAEA_GEN_CACHE's
 /// ~/.cache/raea-gen, RAEA_ENV_FILE's ~/.raea/env. An empty variable counts as unset.
 pub fn env_path(var: &str, under_home: &str) -> std::path::PathBuf {
@@ -223,6 +244,15 @@ pub fn from_url_path_on(s: &str, windows: bool) -> &str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_file_s_sha_is_its_256_or_its_512() {
+        let f = std::env::temp_dir().join(format!("raea-sha-{}", std::process::id()));
+        std::fs::write(&f, b"abc").unwrap();
+        assert_eq!(super::sha_file(&f, 256).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(super::sha_file(&f, 512).unwrap().starts_with("ddaf35a193617aba") && super::sha_file(&f.join("none"), 256).is_err());
+        std::fs::remove_file(&f).unwrap();
+    }
+
     #[test]
     fn a_folder_is_sized_without_du() {
         assert_eq!(super::du_units(0), "0B");
@@ -319,17 +349,7 @@ mod tests {
 /// composition's own fetch() or WebSocket, a generation step or a signing request is refused instead, saying what wanted
 /// out; what's already on disk (raea's caches, installed models) still works. "0" or empty is off.
 pub fn offline(what: &str) -> Result<(), String> {
-    let on = |v: &str| !v.trim().is_empty() && v.trim() != "0";
-    let set = match std::env::var("RAEA_OFFLINE") {
-        Ok(v) => on(&v),
-        Err(_) => {
-            let file = std::env::var_os("RAEA_ENV_FILE").map(std::path::PathBuf::from).or_else(|| user_home().map(|h| h.join(".raea/env")));
-            file.and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| {
-                s.lines().filter(|l| !l.trim_start().starts_with('#')).filter_map(|l| l.split_once('=')).any(|(k, v)| k.trim() == "RAEA_OFFLINE" && on(v.trim().trim_matches('"')))
-            })
-        }
-    };
-    if set { Err(format!("{what}: not sent, because RAEA_OFFLINE is set (raea makes no network requests)")) } else { Ok(()) }
+    if setting("RAEA_OFFLINE").is_some_and(|v| v != "0") { Err(format!("{what}: not sent, because RAEA_OFFLINE is set (raea makes no network requests)")) } else { Ok(()) }
 }
 
 #[cfg(test)]

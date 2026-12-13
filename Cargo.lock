@@ -13513,7 +13513,6 @@ dependencies = [
  "raea-runtime-world",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
 ]
 
@@ -13528,6 +13527,7 @@ dependencies = [
  "raea-core-scene",
  "raea-core-shape",
  "raea-io-home",
+ "raea-io-net",
  "raea-runtime-bundle",
  "raea-runtime-calls",
  "raea-runtime-export",
@@ -13557,6 +13557,7 @@ name = "raea-app-forma"
 version = "0.2.0"
 dependencies = [
  "raea-io-home",
+ "raea-io-net",
 ]
 
 [[package]]
@@ -13723,6 +13724,7 @@ dependencies = [
  "raea-io-assets",
  "raea-io-gen",
  "raea-io-home",
+ "raea-io-net",
  "raea-runtime-export",
  "serde_json",
 ]
@@ -14062,6 +14064,7 @@ dependencies = [
  "image",
  "raea-core-ease",
  "raea-io-home",
+ "raea-io-net",
  "ruzstd",
  "serde_json",
  "sha2 0.10.9",
@@ -14071,8 +14074,8 @@ dependencies = [
 name = "raea-io-clef"
 version = "0.2.0"
 dependencies = [
+ "raea-io-net",
  "serde_json",
- "ureq 2.12.1",
 ]
 
 [[package]]
@@ -14096,6 +14099,7 @@ version = "0.2.0"
 dependencies = [
  "dunce",
  "serde_json",
+ "sha2 0.10.9",
  "url",
 ]
 
@@ -14162,6 +14166,7 @@ dependencies = [
  "serde_json",
  "tungstenite",
  "ureq 2.12.1",
+ "url",
 ]
 
 [[package]]
@@ -15030,7 +15035,6 @@ dependencies = [
  "rustfft",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tokenizers",
  "walkdir",
 ]
@@ -15347,12 +15351,12 @@ dependencies = [
  "raea-core-ease",
  "raea-io-home",
  "raea-io-media",
+ "raea-io-net",
  "raea-io-trace",
  "rten",
  "rten-tensor",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -15380,8 +15384,8 @@ dependencies = [
  "ort",
  "raea-core-ease",
  "raea-io-home",
+ "raea-io-net",
  "serde_json",
- "ureq 2.12.1",
 ]
 
 [[package]]
@@ -19991,8 +19995,6 @@ dependencies = [
  "once_cell",
  "rustls",
  "rustls-pki-types",
- "serde",
- "serde_json",
  "url",
  "webpki-roots 0.26.11",
 ]
