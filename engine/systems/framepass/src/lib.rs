@@ -48,6 +48,7 @@ use raea_sys_material::shader_material::{uniform, SLOTS, TEXTURES};
 use raea_sys_shader::{accessors, defines, register, Inputs};
 use serde_json::Value;
 
+pub mod builtin;
 mod render;
 pub mod targets;
 pub mod written;
@@ -55,7 +56,7 @@ pub mod written;
 pub use targets::{Out, PassTargets};
 use render::{draw, init_pipelines, queue, AFTER_MAIN, AFTER_TONEMAP, BEFORE_MAIN, BEFORE_TONEMAP};
 #[cfg(test)]
-use render::{deep, rect};
+use render::{deep, rect, UNIFORM_BYTES};
 use targets::{check_targets, prepare_targets};
 
 /// Where in the frame a pass runs.
@@ -152,7 +153,8 @@ pub fn module(source: &str, uniforms: &[(String, &'static str)], textures: &[Str
         "import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;\n\n\
          @group(0) @binding(0) var raea_frame: texture_2d<f32>;\n\
          @group(0) @binding(1) var raea_frame_sampler: sampler;\n\
-         struct RaeaPass { near: vec4<f32>, view: vec4<f32>, s: array<vec4<f32>, 16> };\n\
+         // lens: the projection's 1 / P00 and 1 / P11; world_from_view: the camera's transform\n\
+         struct RaeaPass { near: vec4<f32>, view: vec4<f32>, lens: vec4<f32>, world_from_view: mat4x4<f32>, s: array<vec4<f32>, 16> };\n\
          @group(0) @binding(2) var<uniform> raea_pass: RaeaPass;\n\
          // a uv over the camera's Viewport as one over the frame's texture (view: its size, then its corner, over the texture's)\n\
          fn raea_view_uv(uv: vec2<f32>) -> vec2<f32> { return raea_pass.view.zw + uv * raea_pass.view.xy; }\n\
@@ -180,7 +182,10 @@ pub fn module(source: &str, uniforms: &[(String, &'static str)], textures: &[Str
               \x20   if d <= 0.0 { return 1e30; }\n\
               \x20   return raea_pass.near.x / d;\n\
               }\n\
-              fn normal(uv: vec2<f32>) -> vec3<f32> { return normalize(textureLoad(raea_normal, raea_texel(uv, textureDimensions(raea_normal)), 0).xyz * 2.0 - 1.0); }\n";
+              fn normal(uv: vec2<f32>) -> vec3<f32> { return normalize(textureLoad(raea_normal, raea_texel(uv, textureDimensions(raea_normal)), 0).xyz * 2.0 - 1.0); }\n\
+              // what was drawn at uv, in the camera's space (it looks down -z) and in the world's\n\
+              fn view_position(uv: vec2<f32>) -> vec3<f32> { let d = depth(uv); return vec3<f32>((uv.x * 2.0 - 1.0) * raea_pass.lens.x * d, (1.0 - uv.y * 2.0) * raea_pass.lens.y * d, -d); }\n\
+              fn world_position(uv: vec2<f32>) -> vec3<f32> { return (raea_pass.world_from_view * vec4<f32>(view_position(uv), 1.0)).xyz; }\n";
     }
     m += &accessors(uniforms, "raea_pass");
     m += "\n";
@@ -245,9 +250,32 @@ pub fn build(world: &mut World, v: &Value, mut image: impl FnMut(&mut World, &Va
     Ok(Pass { name, shader, at, prepass, slots: ins.slots(), textures: ins.textures.into_iter().map(|t| t.1).collect(), array: ins.array.map(|a| a.1), written: None, inline, out, reads })
 }
 
-/// The passes onto a camera: with a prepass, its depth and normal prepasses on and its multisampling off (a
-/// multisampled prepass texture is another binding type).
-pub fn put(world: &mut World, cam: Entity, mut passes: Vec<Pass>) -> Result<(), String> {
+/// A camera's own passes, its <FramePass> rows' (`put`)
+#[derive(Component, Clone, Default)]
+pub struct ProjectPasses(pub Vec<Pass>);
+
+/// The passes a preset puts on a camera, drawn before the project's in each slot: the realistic preset's ambient
+/// occlusion (builtin.rs). A project leaves one out with <Camera3d passes>, by its name
+#[derive(Component, Clone, Default)]
+pub struct PresetPasses(pub Vec<Pass>);
+
+/// SSAO put on a camera only to carry the ambient occlusion texture a pass draws (taken off with it)
+#[derive(Component)]
+struct SsaoCarrier;
+
+/// The project's passes (ProjectPasses) or a preset's (PresetPasses, empty to take them off) onto a camera (`join`)
+pub fn put(world: &mut World, cam: Entity, passes: impl Component) -> Result<(), String> {
+    world.entity_mut(cam).insert(passes);
+    join(world, cam)
+}
+
+/// The camera's passes to draw: its preset's, then its project's, checked and named. With a prepass, its depth and
+/// normal prepasses on and its multisampling off (a multisampled prepass texture is another binding type).
+fn join(world: &mut World, cam: Entity) -> Result<(), String> {
+    let e = world.entity(cam);
+    let project = e.get::<ProjectPasses>().map(|p| p.0.clone()).unwrap_or_default();
+    let mut passes = targets::yield_to(e.get::<PresetPasses>().map(|p| p.0.clone()).unwrap_or_default(), &project);
+    passes.extend(project);
     check_targets(&passes)?;
     // each timed as its own pass (renderer step 2): one with no name is its slot's and its place among that slot's
     let mut seen: std::collections::HashMap<At, usize> = std::collections::HashMap::new();
@@ -266,17 +294,21 @@ pub fn put(world: &mut World, cam: Entity, mut passes: Vec<Pass>) -> Result<(), 
     // a pass drawing the main pass's ambient occlusion: SSAO's texture and shader path, its compute skipped
     if passes.iter().any(|p| p.out.as_ref().is_some_and(|o| o.name == targets::AMBIENT_OCCLUSION)) {
         if !e.contains::<bevy::pbr::ScreenSpaceAmbientOcclusion>() {
-            e.insert(bevy::pbr::ScreenSpaceAmbientOcclusion::default());
+            e.insert((bevy::pbr::ScreenSpaceAmbientOcclusion::default(), SsaoCarrier));
         }
         e.insert((bevy::pbr::RaeaOwnAmbientOcclusion, Msaa::Off));
     } else {
         e.remove::<bevy::pbr::RaeaOwnAmbientOcclusion>();
+        if e.take::<SsaoCarrier>().is_some() {
+            e.remove::<bevy::pbr::ScreenSpaceAmbientOcclusion>();
+        }
     }
     e.insert(FramePasses(passes));
     Ok(())
 }
 
 pub fn install(app: &mut App) {
+    builtin::declare();
     app.add_plugins(ExtractComponentPlugin::<FramePasses>::default());
     app.add_systems(PostUpdate, follow);
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };

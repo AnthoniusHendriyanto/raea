@@ -9,6 +9,9 @@ fn the_module_has_what_the_pass_asks_for() {
     assert!(!m.contains("fn depth(") && m.contains("return shade(in);"));
     let d = module("@fragment fn f(in: FullscreenVertexOutput) -> @location(0) vec4<f32> { return vec4(depth(in.uv)); }", &[], &[], None, true);
     assert!(d.contains("fn depth(") && d.contains("fn normal(") && !d.contains("raea_frame_pass("));
+    // what was drawn, in the camera's space and the world's, from the depth and the camera's lens and transform
+    assert!(d.contains("fn view_position(uv: vec2<f32>) -> vec3<f32>") && d.contains("raea_pass.world_from_view * vec4<f32>(view_position(uv), 1.0)"));
+    assert!(m.contains("lens: vec4<f32>, world_from_view: mat4x4<f32>, s: array<vec4<f32>, 16>") && UNIFORM_BYTES == 16 * (7 + SLOTS as u64));
     // the frame, the depth and the normals are read at the Viewport's uv mapped onto their textures
     assert!(m.contains("textureSampleLevel(raea_frame, raea_frame_sampler, raea_view_uv(clamp(uv, h, 1.0 - h)), 0.0)"));
     assert!(d.contains("(raea_pass.view.zw + (clamp(uv, vec2<f32>(0.0), vec2<f32>(0.99999)) + raea_pass.near.w) * raea_pass.near.yz * raea_pass.view.xy) * vec2<f32>(size)"));
@@ -59,7 +62,7 @@ fn each_pass_is_timed_by_its_own_name() {
     let mut world = World::new();
     let cam = world.spawn_empty().id();
     let p = |at, name: &str| Pass { name: name.into(), shader: 0, at, prepass: false, slots: [Vec4::ZERO; SLOTS], textures: vec![], array: None, written: None, inline: None, out: None, reads: vec![] };
-    put(&mut world, cam, vec![p(At::AfterMain, ""), p(At::AfterMain, "crease"), p(At::AfterTonemap, ""), p(At::AfterMain, "")]).unwrap();
+    put(&mut world, cam, ProjectPasses(vec![p(At::AfterMain, ""), p(At::AfterMain, "crease"), p(At::AfterTonemap, ""), p(At::AfterMain, "")])).unwrap();
     let names: Vec<String> = world.get::<FramePasses>(cam).unwrap().0.iter().map(|x| x.name.clone()).collect();
     assert_eq!(names, ["after_main_1", "crease", "after_tonemap_1", "after_main_3"]);
 }
@@ -118,10 +121,44 @@ fn the_main_passs_ambient_occlusion_is_a_before_main_pass_into_ssaos_texture() {
     // put: SSAO's texture and shader path on, its compute skipped; taken off again when no pass writes it
     let mut world = World::new();
     let cam = world.spawn_empty().id();
-    put(&mut world, cam, vec![p(At::BeforeMain, Some((targets::AMBIENT_OCCLUSION, 1.0)))]).unwrap();
+    put(&mut world, cam, ProjectPasses(vec![p(At::BeforeMain, Some((targets::AMBIENT_OCCLUSION, 1.0)))])).unwrap();
     assert!(world.get::<bevy::pbr::ScreenSpaceAmbientOcclusion>(cam).is_some() && world.get::<bevy::pbr::RaeaOwnAmbientOcclusion>(cam).is_some());
-    put(&mut world, cam, vec![p(At::AfterMain, Some(("blur", 0.5)))]).unwrap();
+    put(&mut world, cam, ProjectPasses(vec![p(At::AfterMain, Some(("blur", 0.5)))])).unwrap();
     assert!(world.get::<bevy::pbr::RaeaOwnAmbientOcclusion>(cam).is_none());
     assert_eq!(At::ALL.map(At::key), ["before_main", "after_main", "before_tonemap", "after_tonemap"]);
+}
+
+#[test]
+fn the_presets_ambient_occlusion_is_raeas_passes_and_a_projects_own_replaces_it() {
+    // renderer step 2, G-d: the realistic preset's "ssao" is two frame passes, drawn before the project's
+    let mut world = World::new();
+    world.init_resource::<Assets<bevy::shader::Shader>>();
+    let ao = builtin::ambient_occlusion(&mut world);
+    assert_eq!(ao.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["ssao", "ssao_denoise"]);
+    assert!(ao.iter().all(|p| p.at == At::BeforeMain && p.prepass));
+    assert_eq!(ao[0].out, Some(Out { name: "ao_raw".into(), scale: 0.5, format: TextureFormat::R16Float }));
+    assert_eq!(ao[1].reads, ["ao_raw"]);
+    let cam = world.spawn_empty().id();
+    put(&mut world, cam, PresetPasses(ao.clone())).unwrap();
+    assert!(world.get::<bevy::pbr::RaeaOwnAmbientOcclusion>(cam).is_some() && world.get::<bevy::pbr::ScreenSpaceAmbientOcclusion>(cam).is_some());
+    // the project's passes after the preset's
+    let mut grade = ao[0].clone();
+    grade.name = String::new();
+    grade.at = At::AfterTonemap;
+    grade.out = None;
+    grade.prepass = false;
+    put(&mut world, cam, ProjectPasses(vec![grade])).unwrap();
+    let names = |w: &World| w.get::<FramePasses>(cam).unwrap().0.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&world), ["ssao", "ssao_denoise", "after_tonemap_1"]);
+    // a project's own ambient occlusion in the preset's place: both of the preset's passes go (ao_raw then unread)
+    let mut own = ao[1].clone();
+    own.name = "mine".into();
+    own.reads = vec![];
+    put(&mut world, cam, ProjectPasses(vec![own])).unwrap();
+    assert_eq!(names(&world), ["mine"]);
+    // the preset and the project's passes off: SSAO, put on only to carry the texture, goes with the marker
+    put(&mut world, cam, ProjectPasses(vec![])).unwrap();
+    put(&mut world, cam, PresetPasses(vec![])).unwrap();
+    assert!(world.get::<bevy::pbr::RaeaOwnAmbientOcclusion>(cam).is_none() && world.get::<bevy::pbr::ScreenSpaceAmbientOcclusion>(cam).is_none());
 }
 
