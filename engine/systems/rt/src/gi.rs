@@ -74,10 +74,9 @@ pub fn switch(name: &str, value: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == value)
 }
 
-/// Whether a render's next drawn frame takes WARM_UPDATES more updates at its clock before it's kept, so the world
-/// cache starts the shot learned: set at load and on a cut (raea-render-raytrace's `cut`). Cold, the trailer room's
-/// glossy desk top darkened over its first 40-90 held frames as the cells learned how open they are to the sky, which
-/// the held check counted as boiling (worst square 7.8%) and still settling.
+/// Whether a render's next drawn frame takes WARM_UPDATES more updates first, so the world cache starts the shot
+/// learned: set at load and on a cut (raea-render-raytrace's `cut`). Cold, the trailer room's desk top darkened over
+/// its first 40-90 held frames as the cells learned their openness (counted as boiling, worst square 7.8%).
 #[derive(Resource)]
 pub struct Warm(pub bool);
 const WARM_UPDATES: usize = 64;
@@ -266,8 +265,7 @@ fn init(mut commands: Commands, assets: Res<AssetServer>, cache: Res<PipelineCac
     commands.insert_resource(Pipeline { layout, id, resolve, sampler, cache_layout, cache: passes, shown, no_meshes });
 }
 
-/// The cache between frames: its means and which probe each slot holds (gi.wesl's `cubes` and `tags`), where the next
-/// frame's probes start, what it was last lit by, and its timer.
+/// The cache between frames: its means and probe slots (gi.wesl's `cubes`, `tags`), the next probes, its light, its timer.
 #[derive(Resource, Default)]
 struct State {
     cubes: Option<(Buffer, Buffer, u32)>,
@@ -279,6 +277,8 @@ struct State {
     /// each timed frame's GPU milliseconds, the cache's and the probes', and the cache's live cells
     seen: Vec<(f64, f64, u32)>,
     written: Option<std::time::Instant>,
+    /// the baked preset's state (bake.rs: a <shot>.radiance held, RAEA_GI_RADIANCE, or the bake saved, RAEA_GI_BAKE)
+    bake: crate::bake::Done,
 }
 
 /// what the grid is lit from: the sun and the sky (and its size); any change starts every mean again. Not its place:
@@ -320,7 +320,7 @@ fn update(
         crate::debug_once("cache update skipped: no grid, records or pipeline yet");
         return;
     };
-    // the ray scene: raea's own (bvh.rs) where it traces its own, else the TLAS
+    let state = &mut *state; // (fields borrowed apart below); the ray scene: raea's own (bvh.rs) where it traces its own, else the TLAS
     let rays = match (crate::bvh::soft(&device), bvh.as_deref(), scene.as_deref()) {
         (true, Some(b), _) => Some((b.top.as_entire_binding(), b.meshes.as_entire_binding())),
         (false, _, Some(s)) => Some((s.0.as_binding(), p.no_meshes.as_entire_binding())),
@@ -356,7 +356,7 @@ fn update(
         state.cubes = Some((buffer("raea gi cubes", 6), buffer("raea gi tags", 1), total));
         state.key = None;
     }
-    collect(&mut state, p.shown);
+    collect(state, p.shown);
     let k = key(&grid);
     let fresh = state.key != Some(k);
     if fresh {
@@ -386,6 +386,7 @@ fn update(
     let mut upkeep = UniformBuffer::from(crate::cache::Upkeep::new(grid.eye, state.frame, fresh));
     upkeep.write_buffer(&device, &queue);
     let cells = state.cache.get_or_insert_with(|| crate::cache::buffers(&device));
+    state.bake.hold(&queue, cells, &k);
     let cache_group = crate::cache::bind(&device, &cache.get_bind_group_layout(&p.cache_layout), cells, upkeep.binding().unwrap());
     if state.timer.is_none() && device.features().contains(WgpuFeatures::TIMESTAMP_QUERY) {
         state.timer = Some(Timer::new(&device, &queue, "raea gi timer", 4, 48));
@@ -430,7 +431,8 @@ fn update(
     if let Some(t) = state.timer.as_mut().filter(|_| timed) {
         t.send(());
     }
-    report(&mut state, budget, total);
+    state.bake.bake(&device, &queue, state.cache.as_ref().unwrap(), state.frame, &k);
+    report(state, budget, total);
 }
 
 /// the last timed frame's GPU milliseconds, once its readback is done
